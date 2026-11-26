@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Family Safe</string>
+    <string name="channel_location_id">family_safe_location_tracking</string>
+    <string name="channel_location_name">Live Location Sharing</string>
+    <string name="channel_location_desc">Used to notify when family location sharing is active</string>
+    <string name="channel_alert_id">family_safe_alerts</string>
+    <string name="channel_alert_name">Emergency &amp; Safety Alerts</string>
+    <string name="tracking_notification_title">Family Safe is Active</string>
+    <string name="tracking_notification_text">Your location is securely shared with family</string>
+</resources>
