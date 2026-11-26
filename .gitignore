@@ -8,4 +8,6 @@
 .externalNativeBuild
 .cxx
 *.apk
+platform-tools/
+platform-tools.zip
 google-services.json

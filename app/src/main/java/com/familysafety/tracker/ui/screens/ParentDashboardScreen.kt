@@ -3,6 +3,7 @@ package com.familysafety.tracker.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,8 +29,6 @@ import com.familysafety.tracker.ui.theme.DangerRedLight
 import com.familysafety.tracker.ui.theme.SafeGreen
 import com.familysafety.tracker.ui.theme.SafeGreenLight
 import com.familysafety.tracker.ui.theme.WarningOrange
-import java.text.SimpleDateFormat
-import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,8 +37,12 @@ fun ParentDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val membersFlow = remember { FirebaseSafetyRepository.observeFamilyMembers() }
-    val members by membersFlow.collectAsState(initial = FirebaseSafetyRepository.getDemoMembers())
+    val connectedCode = remember { mutableStateOf(FirebaseSafetyRepository.getConnectedCloudId(context) ?: "") }
+    var inputCode by remember { mutableStateOf("") }
+    var showConnectDialog by remember { mutableStateOf(connectedCode.value.isBlank()) }
+
+    val membersFlow = remember(connectedCode.value) { FirebaseSafetyRepository.observeFamilyMembers(context) }
+    val members by membersFlow.collectAsState(initial = emptyList())
     val geofences = remember { FirebaseSafetyRepository.getPresetGeofences() }
 
     Scaffold(
@@ -48,18 +51,25 @@ fun ParentDashboardScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Family Safety Dashboard",
+                            text = "Family Safe Dashboard",
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp
                         )
                         Text(
-                            text = "Simple & Realtime Monitoring",
+                            text = if (connectedCode.value.isNotBlank()) "Connected to: ${connectedCode.value.take(12)}..." else "Not paired yet",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.Gray
+                            color = if (connectedCode.value.isNotBlank()) SafeGreen else Color.Gray
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showConnectDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Link,
+                            contentDescription = "Pair Code",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onNavigateToScreenTime) {
                         Icon(
                             imageVector = Icons.Default.Analytics,
@@ -78,7 +88,55 @@ fun ParentDashboardScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // SOS Banner if any member triggered emergency
+            // Pairing Card if not connected
+            if (connectedCode.value.isBlank()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = "Pair", tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Connect to Sister's Phone", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                "Enter the Family Sharing Code shown on Sister's phone to view her live location & battery.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.DarkGray
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = inputCode,
+                                onValueChange = { inputCode = it },
+                                label = { Text("Enter Sharing Code") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    if (inputCode.isNotBlank()) {
+                                        FirebaseSafetyRepository.setConnectedCloudId(context, inputCode.trim())
+                                        connectedCode.value = inputCode.trim()
+                                        showConnectDialog = false
+                                        Toast.makeText(context, "Connected successfully!", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Connect Live Tracking")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // SOS Alert Banner if triggered
             val sosMember = members.firstOrNull { it.sosActive }
             if (sosMember != null) {
                 item {
@@ -89,11 +147,43 @@ fun ParentDashboardScreen(
             }
 
             item {
-                Text(
-                    text = "Family Members (${members.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Live Family Members",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (connectedCode.value.isNotBlank()) {
+                        TextButton(onClick = { showConnectDialog = true }) {
+                            Text("Change Code")
+                        }
+                    }
+                }
+            }
+
+            if (members.isEmpty() && connectedCode.value.isNotBlank()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("Fetching live coordinates...", fontWeight = FontWeight.Bold)
+                                Text("Waiting for sister's phone to push update.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            }
+                        }
+                    }
+                }
             }
 
             items(members) { member ->
@@ -114,42 +204,44 @@ fun ParentDashboardScreen(
             items(geofences) { zone ->
                 GeofenceZoneCard(zoneName = zone.name, radiusMeters = zone.radiusMeters.toInt())
             }
+        }
+    }
 
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    colors = CardDefaults.cardColors(containerColor = SafeGreenLight),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.EnergySavingsLeaf,
-                            contentDescription = "Battery info",
-                            tint = SafeGreen,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Battery Saver Optimized",
-                                fontWeight = FontWeight.Bold,
-                                color = SafeGreen
-                            )
-                            Text(
-                                text = "App uses adaptive GPS polling and cell tower caching to preserve battery on university campus.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.DarkGray
-                            )
-                        }
+    if (showConnectDialog && connectedCode.value.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { showConnectDialog = false },
+            title = { Text("Connected Family Code") },
+            text = {
+                Column {
+                    Text("Current active sharing code:")
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(connectedCode.value, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = inputCode,
+                        onValueChange = { inputCode = it },
+                        label = { Text("New Sharing Code") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (inputCode.isNotBlank()) {
+                        FirebaseSafetyRepository.setConnectedCloudId(context, inputCode.trim())
+                        connectedCode.value = inputCode.trim()
                     }
+                    showConnectDialog = false
+                }) {
+                    Text("Update Code")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConnectDialog = false }) {
+                    Text("Cancel")
                 }
             }
-        }
+        )
     }
 }
 
@@ -233,14 +325,13 @@ fun MemberStatusCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (member.isOnline) "🟢 Online" else "⚪ Offline (Last Known)",
+                            text = if (member.isOnline) "🟢 Live Online" else "⚪ Offline (Last Known)",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (member.isOnline) SafeGreen else Color.Gray
                         )
                     }
                 }
 
-                // Battery Badge
                 BatteryBadge(percent = member.batteryPercent, isCharging = member.isCharging)
             }
 
@@ -290,19 +381,18 @@ fun MemberStatusCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Action Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
+                Button(
                     onClick = onNavigateClicked,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Navigation, contentDescription = "View Map", modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("View on Maps")
+                    Text("View on Google Maps")
                 }
             }
         }
@@ -389,7 +479,6 @@ private fun openGoogleMaps(context: Context, lat: Double, lng: Double, label: St
     try {
         context.startActivity(intent)
     } catch (e: Exception) {
-        // Fallback to browser
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$lat,$lng")))
     }
 }

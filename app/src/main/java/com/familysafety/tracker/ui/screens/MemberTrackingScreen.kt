@@ -1,5 +1,7 @@
 package com.familysafety.tracker.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -22,11 +24,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.familysafety.tracker.data.repository.FirebaseSafetyRepository
+import com.familysafety.tracker.data.repository.SafetyCloudClient
 import com.familysafety.tracker.service.LocationTrackingService
 import com.familysafety.tracker.ui.theme.DangerRed
 import com.familysafety.tracker.ui.theme.SafeGreen
 import com.familysafety.tracker.ui.theme.SafeGreenLight
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,6 +46,20 @@ fun MemberTrackingScreen(
         mutableStateOf(prefs.getBoolean("is_tracking_enabled", false))
     }
     var isSosActive by remember { mutableStateOf(false) }
+    var sharingCode by remember { mutableStateOf(SafetyCloudClient.getSavedCloudId(context) ?: "") }
+    var isGeneratingCode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (sharingCode.isBlank()) {
+            isGeneratingCode = true
+            val member = FirebaseSafetyRepository.getLocalLastKnownLocation(context)
+            val code = SafetyCloudClient.createOrGetRoom(context, member)
+            if (code != null) {
+                sharingCode = code
+            }
+            isGeneratingCode = false
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -61,7 +80,7 @@ fun MemberTrackingScreen(
                 // Large status orb
                 Box(
                     modifier = Modifier
-                        .size(110.dp)
+                        .size(90.dp)
                         .clip(CircleShape)
                         .background(if (isTrackingEnabled) SafeGreenLight else Color(0xFFEEEEEE)),
                     contentAlignment = Alignment.Center
@@ -70,32 +89,32 @@ fun MemberTrackingScreen(
                         imageVector = if (isTrackingEnabled) Icons.Default.Shield else Icons.Default.ShieldMoon,
                         contentDescription = "Status",
                         tint = if (isTrackingEnabled) SafeGreen else Color.Gray,
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(48.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
                     text = if (isTrackingEnabled) "Live Protection Active" else "Protection Paused",
-                    fontSize = 22.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isTrackingEnabled) SafeGreen else Color.DarkGray
                 )
 
                 Text(
                     text = if (isTrackingEnabled) {
-                        "Your location is being securely updated for your family with battery-saver optimization."
+                        "GPS & battery level are securely synced to your family circle in real-time."
                     } else {
-                        "Tap below to start sharing your location safely with parents."
+                        "Turn on to start sharing live location safely with parents."
                     },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     color = Color.Gray,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // Switch to Toggle Location Sharing
                 Card(
@@ -126,6 +145,91 @@ fun MemberTrackingScreen(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Family Sharing Code Card (To connect to Parent Phone)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Your Family Sharing Code",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ShareLocation,
+                                contentDescription = "Share Code",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Give this code to your parents so their app can view your live location:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.DarkGray
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        if (isGeneratingCode) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        } else {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = sharingCode.ifBlank { "Connecting..." },
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            copyToClipboard(context, sharingCode)
+                                            Toast.makeText(context, "Code copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            OutlinedButton(
+                                onClick = {
+                                    shareViaWhatsApp(context, sharingCode)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Share, contentDescription = "Share", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send Code to Parents")
+                            }
+                        }
+                    }
+                }
             }
 
             // Emergency SOS Button Section
@@ -141,16 +245,16 @@ fun MemberTrackingScreen(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier.padding(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                "🚨 SOS ALERT ACTIVE",
+                                "🚨 SOS ALERT BROADCASTING",
                                 color = DangerRed,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                "Emergency alert broadcasted to parents.",
+                                "Emergency alert broadcasted live to parents.",
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center
                             )
@@ -179,20 +283,20 @@ fun MemberTrackingScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(60.dp),
+                        .height(56.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Warning, contentDescription = "SOS", modifier = Modifier.size(24.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "EMERGENCY SOS",
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Press in an emergency to alert parents with high-precision GPS immediately.",
                     style = MaterialTheme.typography.labelSmall,
@@ -231,4 +335,20 @@ private fun triggerSosAction(context: Context) {
         context.startService(intent)
     }
     Toast.makeText(context, "🚨 SOS Alert Sent to Parents!", Toast.LENGTH_LONG).show()
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val clip = ClipData.newPlainText("Family Code", text)
+    clipboard.setPrimaryClip(clip)
+}
+
+private fun shareViaWhatsApp(context: Context, code: String) {
+    val sendIntent = Intent().apply {
+        action = Intent.ACTION_SEND
+        putExtra(Intent.EXTRA_TEXT, "Hi, connect to my Family Safe Tracker using this code: $code")
+        type = "text/plain"
+    }
+    val shareIntent = Intent.createChooser(sendIntent, "Share Family Code")
+    context.startActivity(shareIntent)
 }

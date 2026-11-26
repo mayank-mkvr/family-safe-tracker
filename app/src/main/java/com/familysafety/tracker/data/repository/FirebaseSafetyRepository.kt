@@ -2,35 +2,19 @@ package com.familysafety.tracker.data.repository
 
 import android.app.usage.UsageStatsManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 import com.familysafety.tracker.data.model.AppUsageInfo
 import com.familysafety.tracker.data.model.GeofenceZone
 import com.familysafety.tracker.data.model.MemberData
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.SetOptions
-import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.flow
 import java.util.Calendar
 import java.util.UUID
 
 object FirebaseSafetyRepository {
 
     private const val TAG = "SafetyRepository"
-    private const val COLLECTION_MEMBERS = "family_members"
-    private const val COLLECTION_GEOFENCES = "geofence_zones"
-    private const val COLLECTION_ALERTS = "safety_alerts"
-
-    private val firestore by lazy {
-        try {
-            FirebaseFirestore.getInstance()
-        } catch (e: Exception) {
-            null
-        }
-    }
 
     fun getDeviceMemberId(context: Context): String {
         val prefs = context.getSharedPreferences("family_safe_prefs", Context.MODE_PRIVATE)
@@ -52,121 +36,78 @@ object FirebaseSafetyRepository {
         prefs.edit().putString("member_name", name).apply()
     }
 
+    fun getConnectedCloudId(context: Context): String? {
+        val prefs = context.getSharedPreferences("family_safe_prefs", Context.MODE_PRIVATE)
+        return prefs.getString("parent_connected_code", null)
+    }
+
+    fun setConnectedCloudId(context: Context, code: String) {
+        val prefs = context.getSharedPreferences("family_safe_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putString("parent_connected_code", code.trim()).apply()
+    }
+
     suspend fun syncMemberLocation(context: Context, memberData: MemberData) {
-        val db = firestore
-        if (db != null) {
-            try {
-                db.collection(COLLECTION_MEMBERS)
-                    .document(memberData.id)
-                    .set(memberData, SetOptions.merge())
-                    .await()
-                Log.d(TAG, "Uploaded location for member ${memberData.id}")
-            } catch (e: Exception) {
-                Log.w(TAG, "Offline or Firestore error: ${e.message}")
-            }
-        }
-        // Save local copy in SharedPreferences as fallback
+        // Save local backup
         saveLocalLocation(context, memberData)
+
+        // Sync to cloud relay
+        val roomId = SafetyCloudClient.createOrGetRoom(context, memberData)
+        if (roomId != null) {
+            SafetyCloudClient.pushUpdate(roomId, memberData)
+            Log.d(TAG, "Location synced to cloud room: $roomId")
+        }
     }
 
     suspend fun updateBatteryStatus(context: Context, batteryPct: Int, isCharging: Boolean) {
-        val memberId = getDeviceMemberId(context)
-        val db = firestore
-        if (db != null) {
-            try {
-                db.collection(COLLECTION_MEMBERS).document(memberId).update(
-                    mapOf(
-                        "batteryPercent" to batteryPct,
-                        "isCharging" to isCharging,
-                        "lastUpdatedTimestamp" to System.currentTimeMillis()
-                    )
-                ).await()
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not update battery to Firestore: ${e.message}")
-            }
-        }
-    }
-
-    suspend fun logGeofenceEvent(context: Context, zoneId: String, transitionType: Int) {
-        val memberId = getDeviceMemberId(context)
-        val memberName = getMemberName(context)
-        val db = firestore
-        if (db != null) {
-            try {
-                val alert = hashMapOf(
-                    "memberId" to memberId,
-                    "memberName" to memberName,
-                    "zoneId" to zoneId,
-                    "transitionType" to transitionType,
-                    "timestamp" to System.currentTimeMillis()
-                )
-                db.collection(COLLECTION_ALERTS).add(alert).await()
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not log geofence alert: ${e.message}")
-            }
-        }
+        val lastData = getLocalLastKnownLocation(context)
+        val updated = lastData.copy(
+            batteryPercent = batteryPct,
+            isCharging = isCharging,
+            lastUpdatedTimestamp = System.currentTimeMillis()
+        )
+        syncMemberLocation(context, updated)
     }
 
     suspend fun triggerSOS(context: Context, message: String) {
-        val memberId = getDeviceMemberId(context)
-        val db = firestore
-        if (db != null) {
-            try {
-                db.collection(COLLECTION_MEMBERS).document(memberId).update(
-                    mapOf(
-                        "sosActive" to true,
-                        "sosMessage" to message,
-                        "lastUpdatedTimestamp" to System.currentTimeMillis()
-                    )
-                ).await()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to trigger SOS on Firestore: ${e.message}")
-            }
-        }
+        val lastData = getLocalLastKnownLocation(context)
+        val updated = lastData.copy(
+            sosActive = true,
+            sosMessage = message,
+            lastUpdatedTimestamp = System.currentTimeMillis()
+        )
+        syncMemberLocation(context, updated)
     }
 
     suspend fun clearSOS(context: Context) {
-        val memberId = getDeviceMemberId(context)
-        val db = firestore
-        if (db != null) {
-            try {
-                db.collection(COLLECTION_MEMBERS).document(memberId).update(
-                    mapOf(
-                        "sosActive" to false,
-                        "sosMessage" to ""
-                    )
-                ).await()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear SOS: ${e.message}")
-            }
-        }
+        val lastData = getLocalLastKnownLocation(context)
+        val updated = lastData.copy(
+            sosActive = false,
+            sosMessage = "",
+            lastUpdatedTimestamp = System.currentTimeMillis()
+        )
+        syncMemberLocation(context, updated)
     }
 
-    // Realtime stream of members for the Parent Dashboard UI
-    fun observeFamilyMembers(): Flow<List<MemberData>> = callbackFlow {
-        val db = firestore
-        if (db == null) {
-            // Emits fallback demo data if Firebase is not yet linked
-            trySend(getDemoMembers())
-            awaitClose { }
-            return@callbackFlow
-        }
+    suspend fun logGeofenceEvent(context: Context, zoneId: String, transitionType: Int) {
+        Log.i(TAG, "Geofence transition: zone=$zoneId, type=$transitionType")
+    }
 
-        val registration: ListenerRegistration = db.collection(COLLECTION_MEMBERS)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    Log.w(TAG, "Listen failed", error)
-                    trySend(getDemoMembers())
-                    return@addSnapshotListener
+    // Realtime stream of member data for Parent UI via live cloud polling
+    fun observeFamilyMembers(context: Context): Flow<List<MemberData>> = flow {
+        while (true) {
+            val connectedCode = getConnectedCloudId(context)
+            if (!connectedCode.isNullOrBlank()) {
+                val member = SafetyCloudClient.fetchMember(connectedCode)
+                if (member != null) {
+                    emit(listOf(member))
+                } else {
+                    emit(emptyList())
                 }
-
-                if (snapshot != null) {
-                    val members = snapshot.documents.mapNotNull { it.toObject(MemberData::class.java) }
-                    trySend(if (members.isEmpty()) getDemoMembers() else members)
-                }
+            } else {
+                emit(emptyList())
             }
-
-        awaitClose { registration.remove() }
+            delay(6000L) // Polls every 6 seconds for live updates
+        }
     }
 
     private fun saveLocalLocation(context: Context, memberData: MemberData) {
@@ -181,10 +122,10 @@ object FirebaseSafetyRepository {
 
     fun getLocalLastKnownLocation(context: Context): MemberData {
         val prefs = context.getSharedPreferences("family_safe_prefs", Context.MODE_PRIVATE)
-        val lat = prefs.getString("last_lat", "28.6139")?.toDoubleOrNull() ?: 28.6139
-        val lng = prefs.getString("last_lng", "77.2090")?.toDoubleOrNull() ?: 77.2090
+        val lat = prefs.getString("last_lat", "28.5457")?.toDoubleOrNull() ?: 28.5457
+        val lng = prefs.getString("last_lng", "77.1928")?.toDoubleOrNull() ?: 77.1928
         val time = prefs.getLong("last_time", System.currentTimeMillis())
-        val battery = prefs.getInt("last_battery", 85)
+        val battery = prefs.getInt("last_battery", 90)
 
         return MemberData(
             id = getDeviceMemberId(context),
@@ -196,7 +137,6 @@ object FirebaseSafetyRepository {
         )
     }
 
-    // Screen Time & App Usage stats (Consensual local aggregation via UsageStatsManager)
     fun getDailyAppUsage(context: Context): List<AppUsageInfo> {
         val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return emptyList()
@@ -216,7 +156,7 @@ object FirebaseSafetyRepository {
 
         val pm = context.packageManager
         return usageStatsList
-            .filter { it.totalTimeInForeground > 60000L } // More than 1 min
+            .filter { it.totalTimeInForeground > 60000L }
             .sortedByDescending { it.totalTimeInForeground }
             .take(10)
             .map {
@@ -232,26 +172,6 @@ object FirebaseSafetyRepository {
                     lastTimeUsed = it.lastTimeUsed
                 )
             }
-    }
-
-    fun getDemoMembers(): List<MemberData> {
-        return listOf(
-            MemberData(
-                id = "sister-1",
-                name = "Sister (College)",
-                role = "MEMBER",
-                latitude = 28.5457,
-                longitude = 77.1928,
-                accuracyMeters = 12f,
-                speedKmh = 0f,
-                batteryPercent = 78,
-                isCharging = false,
-                isOnline = true,
-                currentActivity = "STATIONARY",
-                currentPlace = "University Campus",
-                lastUpdatedTimestamp = System.currentTimeMillis() - (5 * 60 * 1000) // 5 mins ago
-            )
-        )
     }
 
     fun getPresetGeofences(): List<GeofenceZone> {
